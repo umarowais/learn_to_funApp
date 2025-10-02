@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Speak & Spell Fun Preview</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    // Paste the JSX code here
+    import React, { useState, useRef, useEffect } from "react";
+
+    // Speak & Spell Fun
+    // Single-file React component you can paste into a CRA / Vite React app as App.jsx
+    // Uses Web Speech API (speech recognition) available in most modern browsers (Chrome, Edge)
+    // No external images — uses inline SVGs for safe preview in the canvas.
+
+    function App() {
+      const figures = [
+        { key: "circle", label: "Circle", svg: CircleSVG },
+        { key: "triangle", label: "Triangle", svg: TriangleSVG },
+        { key: "dog", label: "Dog", svg: DogSVG },
+        { key: "apple", label: "Apple", svg: AppleSVG }
+      ];
+
+      const [idx, setIdx] = useState(0);
+      const [mode, setMode] = useState("prompt"); // prompt, speak-check, spell, result
+      const [message, setMessage] = useState("Tap 'Ask me' and speak the name!");
+      const [score, setScore] = useState(0);
+      const [lastSpeech, setLastSpeech] = useState("");
+      const [spellInput, setSpellInput] = useState("");
+      const confettiRef = useRef(null);
+
+      const current = figures[idx];
+
+      useEffect(() => {
+        // reset state when figure changes
+        setMode("prompt");
+        setMessage("Tap 'Ask me' and speak the name!");
+        setLastSpeech("");
+        setSpellInput("");
+      }, [idx]);
+
+      // --- Utility: simple normalized levenshtein for fuzzy compare ---
+      function normalize(s) {
+        return s
+          .toLowerCase()
+          .replace(/[^a-z]/g, "")
+          .trim();
+      }
+
+      function levenshtein(a, b) {
+        a = a || ""; b = b || "";
+        const m = a.length, n = b.length;
+        if (m === 0) return n;
+        if (n === 0) return m;
+        const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+        for (let i = 0; i <= m; i++) dp[i][0] = i;
+        for (let j = 0; j <= n; j++) dp[0][j] = j;
+        for (let i = 1; i <= m; i++) {
+          for (let j = 1; j <= n; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+          }
+        }
+        return dp[m][n];
+      }
+
+      function fuzzyMatch(a, b) {
+        const A = normalize(a);
+        const B = normalize(b);
+        if (A === B) return true;
+        const d = levenshtein(A, B);
+        // allow small errors (typo/pronunciation) relative to length
+        return d <= Math.max(1, Math.floor(A.length * 0.34));
+      }
+
+      // --- Speech Recognition (word or spelling) ---
+      function startRecognition({ onResult, continuous = false, lang = "en-US" } = {}) {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          alert("Speech Recognition not supported in this browser. Use Chrome or Edge.");
+          return null;
+        }
+        const rec = new SpeechRecognition();
+        rec.lang = lang;
+        rec.continuous = continuous;
+        rec.interimResults = false;
+
+        rec.onresult = (ev) => {
+          const text = Array.from(ev.results)
+            .map(r => r[0].transcript)
+            .join(" ")
+            .trim();
+          if (onResult) onResult(text);
+        };
+        rec.onerror = (e) => {
+          console.warn("recognition error", e);
+          setMessage("I couldn't hear — try again.");
+        };
+        rec.start();
+        return rec;
+      }
+
+      function askSpeak() {
+        setMode("speak-check");
+        setMessage("Listening... say the name clearly: \n(e.g., 'circle')");
+
+        const r = startRecognition({ onResult: (txt) => {
+          setLastSpeech(txt);
+          const ok = fuzzyMatch(txt, current.label);
+          if (ok) {
+            setMessage(`✅ Great! You said: "${txt}" — that looks correct. Now please spell it.`);
+            setMode("spell");
+            // small reward
+            setScore(s => s + 1);
+          } else {
+            setMessage(`❌ I heard: "${txt}" — that doesn't match. Try again or press 'Hint'.`);
+          }
+          try { r.stop(); } catch(e){}
+        }});
+      }
+
+      function askSpellBySpeech() {
+        setMessage("Listening for spelling — say the letters one by one or say the whole word.");
+        const r = startRecognition({ onResult: (txt) => {
+          const letters = txt.replace(/[^a-zA-Z]/g, "").split("");
+          const candidate = letters.join("");
+          const ok = fuzzyMatch(candidate, current.label);
+          setSpellInput(candidate);
+          if (ok) {
+            setMessage(`✅ Nicely spelled: ${candidate}`);
+            setMode("result");
+            setScore(s => s + 1);
+            triggerConfetti();
+          } else {
+            setMessage(`❌ That's "${candidate}" — not quite. Try typing or speak letters slowly.`);
+          }
+          try { r.stop(); } catch(e){}
+        }});
+      }
+
+      function checkTypedSpell() {
+        const ok = normalize(spellInput) === normalize(current.label);
+        if (ok || fuzzyMatch(spellInput, current.label)) {
+          setMessage(`✅ Correct spelling: ${spellInput}`);
+          setMode("result");
+          setScore(s => s + 1);
+          triggerConfetti();
+        } else {
+          setMessage(`❌ "${spellInput}" isn't correct. Try again or press 'Hint'.`);
+        }
+      }
+
+      function nextFigure() {
+        setIdx((i) => (i + 1) % figures.length);
+      }
+
+      // --- Simple confetti: create colorful emoji particles briefly ---
+      function triggerConfetti() {
+        if (!confettiRef.current) return;
+        const node = confettiRef.current;
+        node.innerHTML = "";
+        const colors = ["✨", "🎉", "⭐", "🌟", "🍭"];
+        for (let i = 0; i < 20; i++) {
+          const el = document.createElement("div");
+          el.className = "confetti";
+          el.style.left = Math.random() * 90 + "%";
+          el.textContent = colors[Math.floor(Math.random() * colors.length)];
+          node.appendChild(el);
+          (function(e){ setTimeout(()=> e.remove(), 2200); })(el);
+        }
+      }
+
+      return (
+        <div className="min-h-screen p-6 flex flex-col items-center justify-start bg-gradient-to-b from-indigo-50 to-blue-50">
+          <div className="w-full max-w-3xl bg-white rounded-2xl shadow-xl p-6">
+            <header className="flex items-center justify-between mb-4">
+              <h1 className="text-3xl font-bold">Speak & Spell Fun 🎈</h1>
+              <div className="text-sm text-gray-600">Score: <strong>{score}</strong></div>
+            </header>
+
+            <main className="flex gap-6 items-center">
+              <section className="w-1/2 flex flex-col items-center">
+                <div className="w-64 h-64 bg-gradient-to-br from-white to-indigo-50 rounded-xl flex items-center justify-center shadow-inner">
+                  <current.svg />
+                </div>
+                <div className="mt-4 text-center">
+                  <button className="px-4 py-2 m-1 rounded-lg bg-indigo-600 text-white" onClick={askSpeak}>🎤 Ask me</button>
+                  <button className="px-4 py-2 m-1 rounded-lg bg-green-600 text-white" onClick={() => { setMode("spell"); setMessage("Type the spelling or press 'Spell by speaking'"); }}>✍️ Spell</button>
+                  <button className="px-4 py-2 m-1 rounded-lg bg-yellow-500 text-white" onClick={() => { setMessage(`Hint: The word starts with '${current.label[0]}'`); }}>💡 Hint</button>
+                </div>
+              </section>
+
+              <aside className="w-1/2">
+                <div className="p-4 bg-gray-50 rounded-lg h-full">
+                  <h2 className="font-semibold">Activity</h2>
+                  <p className="mt-2 whitespace-pre-line">{message}</p>
+
+                  <div className="mt-4">
+                    <div className="mb-2 text-sm text-gray-600">Last heard: <strong>{lastSpeech || '—'}</strong></div>
+                    {mode === 'spell' && (
+                      <div className="flex gap-2 items-center">
+                        <input value={spellInput} onChange={(e)=>setSpellInput(e.target.value)} className="px-3 py-2 rounded-md border w-full" placeholder="Type the spelling here" />
+                        <button onClick={checkTypedSpell} className="px-3 py-2 rounded-md bg-blue-600 text-white">Check</button>
+                        <button onClick={askSpellBySpeech} className="px-3 py-2 rounded-md bg-purple-600 text-white">Spell by speaking</button>
+                      </div>
+                    )}
+
+                    {mode === 'result' && (
+                      <div className="mt-3">
+                        <div className="rounded-md p-3 bg-green-50 text-green-800">Great job! The word was <strong>{current.label}</strong>.</div>
+                        <div className="mt-3 flex gap-2">
+                          <button onClick={nextFigure} className="px-3 py-2 bg-indigo-600 text-white rounded">Next</button>
+                          <button onClick={() => { setIdx(0); setScore(0); }} className="px-3 py-2 bg-gray-200 rounded">Restart</button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="mt-6 text-xs text-gray-500">Tip: Use a quiet environment and speak clearly. Works best in Chrome or Edge.</div>
+
+                  </div>
+                </div>
+              </aside>
+            </main>
+          </div>
+
+          <div ref={confettiRef} className="fixed inset-0 pointer-events-none"></div>
+
+          {/* confetti styles */}
+          <style>{`
+            .confetti{ position:fixed; top:10%; font-size:20px; animation: fall 2s linear forwards; }
+            @keyframes fall { from { transform: translateY(0) rotate(0); opacity:1 } to { transform: translateY(80vh) rotate(720deg); opacity:0 } }
+          `}</style>
+        </div>
+      );
+    }
+
+    // --- Inline SVG Figures ---
+    function CircleSVG(){
+      return (
+        <svg width="160" height="160" viewBox="0 0 100 100" aria-hidden>
+          <circle cx="50" cy="50" r="30" fill="#ffb6c1" stroke="#ff6384" strokeWidth="4" />
+        </svg>
+      );
+    }
+    function TriangleSVG(){
+      return (
+        <svg width="160" height="160" viewBox="0 0 100 100" aria-hidden>
+          <polygon points="50,18 82,82 18,82" fill="#ffd59e" stroke="#ff9a3c" strokeWidth="4" />
+        </svg>
+      );
+    }
+    function DogSVG(){
+      return (
+        <svg width="160" height="160" viewBox="0 0 120 120" aria-hidden>
+          <g transform="translate(10,10)">
+            <rect x="10" y="40" width="60" height="30" rx="8" fill="#c9e4ff" stroke="#6fb1ff" />
+            <circle cx="26" cy="40" r="7" fill="#6fb1ff" />
+            <circle cx="54" cy="40" r="7" fill="#6fb1ff" />
+            <circle cx="30" cy="55" r="3" fill="#000" />
+          </g>
+        </svg>
+      );
+    }
+    function AppleSVG(){
+      return (
+        <svg width="160" height="160" viewBox="0 0 100 100" aria-hidden>
+          <path d="M50 20c8-6 22-6 28 4 6 10-2 26-12 32-10 6-18 6-28 0-10-6-18-22-12-32 6-10 20-10 24-4z" fill="#ff6b6b" stroke="#c94b4b" strokeWidth="1.8" />
+          <rect x="46" y="12" width="8" height="12" rx="2" fill="#4a9a4a" transform="rotate(-20 50 18)" />
+        </svg>
+      );
+    }
+
+    // Render the app
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
